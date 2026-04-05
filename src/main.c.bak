@@ -1,0 +1,190 @@
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_init.h>
+#include <SDL3/SDL_oldnames.h>
+#include <SDL3/SDL_rect.h>
+#include <SDL3/SDL_render.h>
+#include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_video.h>
+#include <math.h>
+#include <stdio.h>
+
+#define EPSILON 0.05
+#define G 1.0
+#define TRAIL 1000
+
+typedef struct {
+  double x, y;
+  double vx, vy;
+  double mass;
+} body;
+
+void derivatives(body *bodies, body *derivs, int n);
+void rk4_step(body *b, int n, double dt);
+
+int main() {
+  body bodies[3] = {
+      {0.97000, -0.24308753, 0.466203685, 0.43236573, 1},
+      {-0.97000436, 0.24308753, 0.466203685, 0.43236573, 1},
+      {0, 0, -0.93240737, -0.86473146, 1},
+  };
+  int n = 2;
+  double dt = 0.01;
+
+  double trail[n][TRAIL][2];
+  int trail_index = 0;
+
+  SDL_Window *window = NULL;
+  SDL_Renderer *renderer = NULL;
+  SDL_Init(SDL_INIT_VIDEO);
+  SDL_CreateWindowAndRenderer("N-body Problem", 800, 600, 0, &window,
+                              &renderer);
+
+  int running = 1;
+  SDL_Event event;
+
+  float scale = 200;
+  float cx = 400, cy = 300;
+
+  while (running) {
+    while (SDL_PollEvent(&event))
+      if (event.type == SDL_EVENT_QUIT)
+        running = 0;
+
+    rk4_step(bodies, n, dt);
+
+    for (int i = 0; i < n; i++) {
+      trail[i][trail_index][0] = bodies[i].x;
+      trail[i][trail_index][1] = bodies[i].y;
+    }
+    trail_index = (trail_index + 1) % TRAIL;
+
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+
+    for (int i = 0; i < n; i++) {
+      for (int j = 1; j < TRAIL; j++) {
+        int idx1 = (trail_index + j - 1) % TRAIL;
+        int idx2 = (trail_index + j) % TRAIL;
+
+        float x1 = cx + trail[i][idx1][0] * scale;
+        float y1 = cy + trail[i][idx1][1] * scale;
+
+        float x2 = cx + trail[i][idx2][0] * scale;
+        float y2 = cy + trail[i][idx2][1] * scale;
+
+        int alpha = (j * 255) / TRAIL;
+
+        SDL_SetRenderDrawColor(renderer, 100, 100, 255, alpha);
+        SDL_RenderLine(renderer, x1, y1, x2, y2);
+      }
+    }
+
+    for (int i = 0; i < n; i++) {
+      float x = cx + bodies[i].x * scale;
+      float y = cy + bodies[i].y * scale;
+
+      SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+      SDL_FRect rect = {x - 4, y - 4, 8, 8};
+      SDL_RenderFillRect(renderer, &rect);
+    }
+
+    SDL_RenderPresent(renderer);
+    SDL_Delay(16);
+  }
+  SDL_Quit();
+  return 0;
+}
+
+void derivatives(body *bodies, body *derivs, int n) {
+  double boundary = 5.0;
+  double k = 0.1;
+
+  for (int i = 0; i < n; i++) {
+    derivs[i].x = bodies[i].vx;
+    derivs[i].y = bodies[i].vy;
+
+    double dx, dy, r, ax, ay;
+    ax = 0;
+    ay = 0;
+    for (int j = 0; j < n; j++) {
+      if (j == i)
+        continue;
+      dx = bodies[j].x - bodies[i].x;
+      dy = bodies[j].y - bodies[i].y;
+      r = sqrt(dx * dx + dy * dy + EPSILON * EPSILON);
+
+      // compute gravity
+      ax += G * bodies[j].mass * dx / (r * r * r);
+      ay += G * bodies[j].mass * dy / (r * r * r);
+    }
+
+    derivs[i].vx = ax;
+    derivs[i].vy = ay;
+
+    // soft boundary
+    if (bodies[i].x > boundary)
+      derivs[i].vx -= k * (bodies[i].x - boundary);
+
+    if (bodies[i].x < -boundary)
+      derivs[i].vx -= k * (bodies[i].x + boundary);
+
+    if (bodies[i].y > boundary)
+      derivs[i].vy -= k * (bodies[i].y - boundary);
+
+    if (bodies[i].y < -boundary)
+      derivs[i].vy -= k * (bodies[i].y + boundary);
+  }
+}
+
+void rk4_step(body *b, int n, double dt) {
+  /*
+    k1 = derivatives(b)
+    k2 = derivatives(b + k1*dt/2)
+    k3 = derivatives(b + k2*dt/2)
+    k4 = derivatives(b + k2*dt)
+    out = b + dt/6 (k1 + 2*k2 + 2*k3 + k4)
+    */
+
+  body k1[n], k2[n], k3[n], k4[n], temp[n];
+  int i;
+
+  // k1
+  derivatives(b, k1, n);
+
+  // k2
+  for (i = 0; i < n; i++) {
+    temp[i].x = b[i].x + 0.5 * dt * k1[i].x;
+    temp[i].y = b[i].y + 0.5 * dt * k1[i].y;
+    temp[i].vx = b[i].vx + 0.5 * dt * k1[i].vx;
+    temp[i].vy = b[i].vy + 0.5 * dt * k1[i].vy;
+    temp[i].mass = b[i].mass;
+  }
+  derivatives(temp, k2, n);
+
+  // k3
+  for (i = 0; i < n; i++) {
+    temp[i].x = b[i].x + 0.5 * dt * k2[i].x;
+    temp[i].y = b[i].y + 0.5 * dt * k2[i].y;
+    temp[i].vx = b[i].vx + 0.5 * dt * k2[i].vx;
+    temp[i].vy = b[i].vy + 0.5 * dt * k2[i].vy;
+  }
+  derivatives(temp, k3, n);
+
+  // k4
+  for (i = 0; i < n; i++) {
+    temp[i].x = b[i].x + dt * k3[i].x;
+    temp[i].y = b[i].y + dt * k3[i].y;
+    temp[i].vx = b[i].vx + dt * k3[i].vx;
+    temp[i].vy = b[i].vy + dt * k3[i].vy;
+  }
+  derivatives(temp, k4, n);
+
+  // final step
+  for (i = 0; i < n; i++) {
+    b[i].x += dt * (k1[i].x + 2 * k2[i].x + 2 * k3[i].x + k4[i].x) / 6.0;
+    b[i].y += dt * (k1[i].y + 2 * k2[i].y + 2 * k3[i].y + k4[i].y) / 6.0;
+    b[i].vx += dt * (k1[i].vx + 2 * k2[i].vx + 2 * k3[i].vx + k4[i].vx) / 6.0;
+    b[i].vy += dt * (k1[i].vy + 2 * k2[i].vy + 2 * k3[i].vy + k4[i].vy) / 6.0;
+  }
+}
